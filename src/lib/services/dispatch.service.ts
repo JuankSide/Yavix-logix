@@ -53,6 +53,11 @@ export class DispatchService {
     if (!orderItem) {
       throw new Error("El producto escaneado no forma parte del pedido");
     }
+    if (!orderItem.requiresSerial) {
+      throw new Error(
+        "El producto no requiere serial/IMEI; verifica su cantidad en preparación"
+      );
+    }
 
     const session = this.getOrCreateSession(order.id);
     const currentSerials = session.scannedSerialsByProduct[input.productId] ?? [];
@@ -94,6 +99,13 @@ export class DispatchService {
         if (scannedCount !== item.quantity) {
           throw new Error(
             `Pedido incompleto para producto ${item.productId}: escaneados ${scannedCount}/${item.quantity}`
+          );
+        }
+      } else {
+        const verifiedCount = order.verifiedAccessoriesByProduct?.[item.productId] ?? 0;
+        if (verifiedCount !== item.quantity) {
+          throw new Error(
+            `Pedido incompleto para producto ${item.productId}: verificados ${verifiedCount}/${item.quantity}`
           );
         }
       }

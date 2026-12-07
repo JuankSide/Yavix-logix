@@ -38,7 +38,15 @@ export interface OrderRecord {
     | "CANCELADO";
   createdByUserId: string;
   items: CreateOrderInput["items"];
+  verifiedAccessoriesByProduct?: Record<string, number>;
   createdAt: Date;
+}
+
+export interface PreparationQueueFilters {
+  warehouseId?: string;
+  statuses?: Array<
+    "RESERVADO" | "EN_PREPARACION" | "LISTO_PARA_DESPACHO"
+  >;
 }
 
 const defaultInventoryGatewayMock: InventoryGateway = {
@@ -93,11 +101,118 @@ export class OrdersService {
       status: "RESERVADO",
       createdByUserId,
       items: input.items,
+      verifiedAccessoriesByProduct: {},
       createdAt: new Date(),
     };
 
     this.orders.set(id, record);
     return record;
+  }
+
+  getPreparationQueue(filters: PreparationQueueFilters = {}): OrderRecord[] {
+    const allowedStatuses =
+      filters.statuses ?? ["RESERVADO", "EN_PREPARACION", "LISTO_PARA_DESPACHO"];
+
+    return Array.from(this.orders.values())
+      .filter((order) => allowedStatuses.includes(order.status as never))
+      .filter((order) =>
+        filters.warehouseId ? order.warehouseId === filters.warehouseId : true
+      )
+      .sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime());
+  }
+
+  startPreparation(orderId: string): OrderRecord {
+    const existing = this.orders.get(orderId);
+    if (!existing) {
+      throw new Error("Pedido no encontrado");
+    }
+    if (existing.status !== "RESERVADO") {
+      throw new Error(
+        `Solo se puede iniciar preparación desde RESERVADO (actual: ${existing.status})`
+      );
+    }
+
+    const updated: OrderRecord = { ...existing, status: "EN_PREPARACION" };
+    this.orders.set(orderId, updated);
+    return updated;
+  }
+
+  verifyAccessoryQuantity(
+    orderId: string,
+    productId: string,
+    verifiedQuantity: number
+  ): OrderRecord {
+    const existing = this.orders.get(orderId);
+    if (!existing) {
+      throw new Error("Pedido no encontrado");
+    }
+    if (existing.status !== "EN_PREPARACION" && existing.status !== "RESERVADO") {
+      throw new Error(
+        `No se pueden verificar cantidades en estado ${existing.status}`
+      );
+    }
+
+    const item = existing.items.find((i) => i.productId === productId);
+    if (!item) {
+      throw new Error("El producto no pertenece al pedido");
+    }
+    if (item.requiresSerial) {
+      throw new Error(
+        "Este producto requiere escaneo de serial/IMEI, no verificación manual de accesorio"
+      );
+    }
+    if (!Number.isInteger(verifiedQuantity) || verifiedQuantity < 0) {
+      throw new Error("La cantidad verificada debe ser un entero mayor o igual a 0");
+    }
+    if (verifiedQuantity > item.quantity) {
+      throw new Error(
+        `Cantidad verificada (${verifiedQuantity}) supera lo pedido (${item.quantity})`
+      );
+    }
+
+    const currentVerified = {
+      ...(existing.verifiedAccessoriesByProduct ?? {}),
+      [productId]: verifiedQuantity,
+    };
+
+    const nextStatus =
+      existing.status === "RESERVADO" ? "EN_PREPARACION" : existing.status;
+
+    const updated: OrderRecord = {
+      ...existing,
+      status: nextStatus,
+      verifiedAccessoriesByProduct: currentVerified,
+    };
+
+    this.orders.set(orderId, updated);
+    return updated;
+  }
+
+  markReadyForDispatch(orderId: string): OrderRecord {
+    const existing = this.orders.get(orderId);
+    if (!existing) {
+      throw new Error("Pedido no encontrado");
+    }
+    if (existing.status !== "EN_PREPARACION") {
+      throw new Error(
+        `Solo se puede marcar listo para despacho desde EN_PREPARACION (actual: ${existing.status})`
+      );
+    }
+
+    for (const item of existing.items) {
+      if (!item.requiresSerial) {
+        const verified = existing.verifiedAccessoriesByProduct?.[item.productId] ?? 0;
+        if (verified !== item.quantity) {
+          throw new Error(
+            `Accesorio/producto ${item.productId} incompleto: verificado ${verified}/${item.quantity}`
+          );
+        }
+      }
+    }
+
+    const updated: OrderRecord = { ...existing, status: "LISTO_PARA_DESPACHO" };
+    this.orders.set(orderId, updated);
+    return updated;
   }
 
   async cancelOrder(rawInput: CancelOrderInput): Promise<OrderRecord> {
